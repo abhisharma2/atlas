@@ -857,7 +857,8 @@ function csWalk(text) {
     let i = m.index - 1, gen = "";
     while (/\s/.test(code[i] || "")) i--;
     if (code[i] === ">") { const lt = csBack(code, i); gen = code.slice(lt, i + 1); i = lt - 1; while (/\s/.test(code[i] || "")) i--; }
-    const name = code.slice(0, i + 1).match(/(\w+)$/)?.[1];
+    let s0 = i; while (s0 >= 0 && /\w/.test(code[s0])) s0--; // read back, not code.slice(0, i).match(/\w+$/): that rescans the file per method
+    const name = s0 < i ? code.slice(s0 + 1, i + 1) : undefined;
     if (!name || CS_NOT_TYPE.has(name)) continue;
     const params = csArgs(code, m.index).slice(1); // past the `this` one
     const max = params.some((x) => /^params\b/.test(x)) ? Infinity : params.length, min = params.filter((x) => !/^params\b/.test(x) && !/=/.test(x)).length;
@@ -929,8 +930,19 @@ function csImports(f, text) {
   const resolved = (u) => csPrefixes(u.ns).map((p) => csJoin(p, u.target)).find((t) => csTypes.has(t) || csSpaces.has(t)) ?? u.target;
   const mine = w.usings.map((u) => ({ ...u, full: resolved(u) }));
   const usings = [...new Set([...mine.filter((u) => !u.alias && !u.static).map((u) => u.full), ...g.usings])];
-  const statics = [...new Set([...mine.filter((u) => u.static && !u.alias).map((u) => u.full), ...g.statics])];
-  const aliases = new Map([...g.aliases, ...mine.filter((u) => u.alias).map((u) => [u.alias, { target: u.full, arity: u.arity }])]);
+  // Where each using is in force, as C# looks names up: namespace by namespace from the inside out, a namespace's own
+  // types first, then the aliases and usings written inside that namespace's block, so `namespace Shop.Api { using
+  // Billing; }` finds Billing.Order before Shop.Order. File-level and global usings come last, after every namespace.
+  const levelOf = (p) => {
+    const own = mine.filter((u) => u.ns === p), top = p === "";
+    return {
+      p,
+      aliases: new Map([...(top ? g.aliases : []), ...own.filter((u) => u.alias).map((u) => [u.alias, { target: u.full, arity: u.arity }])]),
+      usings: [...new Set([...own.filter((u) => !u.alias && !u.static).map((u) => u.full), ...(top ? g.usings : [])])],
+      statics: [...new Set([...own.filter((u) => u.static && !u.alias).map((u) => u.full), ...(top ? g.statics : [])])],
+    };
+  };
+  const levels = [...new Set(w.spaces.flatMap(csPrefixes))].filter(Boolean).map(levelOf).concat(levelOf(""));
   // The files of a type with that arity: the ones in this project when there are any (two projects can each declare
   // App.Program). No type of that arity, no arrow: a local Result<T> isn't someone else's Result.
   const add = (full, arity) => {
@@ -941,15 +953,20 @@ function csImports(f, text) {
   const lookup = (full, arity) => (csHas(full, arity) ? { type: full } : csSpaces.has(full) ? { ns: full } : null);
   const memo = new Map();
   // Where a bare name is looked for: the types this file declares (inner first), then its namespace and those above it.
-  const above = [...new Set([...w.types.map((t) => t.full).sort((a, b) => b.length - a.length), ...w.spaces.flatMap(csPrefixes)])];
+  const nested = w.types.map((t) => t.full).sort((a, b) => b.length - a.length);
+  const above = [...new Set([...nested, ...w.spaces.flatMap(csPrefixes)])];
   const first = (name, arity) => { // what a bare name means here: a type, a namespace, or nothing of ours
     const key = `${name}/${arity}`;
     if (memo.has(key)) return memo.get(key);
     let r = null;
-    if (aliases.has(name)) { const a = aliases.get(name); r = lookup(a.target, a.arity); if (r?.type) r = { ...r, arity: a.arity }; }
-    for (const p of above) if (!r && csHas(csJoin(p, name), arity)) r = { type: csJoin(p, name) };
-    for (const u of usings) if (!r && csHas(`${u}.${name}`, arity)) r = { type: `${u}.${name}` };
-    for (const s of statics) if (!r && csHas(`${s}.${name}`, arity)) r = { type: `${s}.${name}` };
+    for (const t of nested) if (!r && csHas(csJoin(t, name), arity)) r = { type: csJoin(t, name) };
+    for (const l of levels) {
+      if (r) break;
+      if (csHas(csJoin(l.p, name), arity)) { r = { type: csJoin(l.p, name) }; break; }
+      if (l.aliases.has(name)) { const a = l.aliases.get(name); r = lookup(a.target, a.arity); if (r?.type) r = { ...r, arity: a.arity }; if (r) break; }
+      for (const u of l.usings) if (!r && csHas(`${u}.${name}`, arity)) r = { type: `${u}.${name}` };
+      for (const s of l.statics) if (!r && csHas(`${s}.${name}`, arity)) r = { type: `${s}.${name}` };
+    }
     for (const p of above) if (!r && csSpaces.has(csJoin(p, name))) r = { ns: csJoin(p, name) };
     memo.set(key, r);
     return r;

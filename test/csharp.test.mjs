@@ -412,3 +412,28 @@ test("a <Using> in the .csproj of a namespace the repo doesn't own is outside fo
   const { edges } = atlas({ "src/Api/Api.csproj": '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><Using Include="Stripe" /></ItemGroup></Project>', "src/Api/Pay.cs": cs("namespace Api;", "class Pay { ChargeService c; }") }, outsideOf(outside("stripe", "Stripe*")));
   has(edges, "src/Api/Pay.cs -> stripe");
 });
+
+test("a using inside a namespace block is looked at before the namespaces around it, as C# does", () => {
+  const { edges } = atlas({
+    "Shop/Api/Handler.cs": cs("namespace Shop.Api {", "  using Billing;", "  class Handler { Order o; }", "}"),
+    "Shop/Api/Other.cs": cs("using Billing;", "namespace Shop.Api;", "class Other { Order o; }"),
+    "Shop/Order.cs": cs("namespace Shop;", "public class Order {}"),
+    "Billing/Order.cs": cs("namespace Billing;", "public class Order {}"),
+  });
+  has(edges, "Shop/Api/Handler.cs -> Billing/Order.cs");
+  lacks(edges, "Shop/Api/Handler.cs -> Shop/Order.cs");
+  // a file-level using comes after every namespace: Shop.Order wins
+  has(edges, "Shop/Api/Other.cs -> Shop/Order.cs");
+  lacks(edges, "Shop/Api/Other.cs -> Billing/Order.cs");
+});
+
+test("a file-level alias does not hide a type of the file's own namespace", () => {
+  const { edges } = atlas({
+    "Shop/Api/Handler.cs": cs("using Order = Billing.Invoice;", "namespace Shop.Api;", "class Handler { Order o; }"),
+    "Shop/Api/Order.cs": cs("namespace Shop.Api;", "public class Order {}"),
+    "Billing/Invoice.cs": cs("namespace Billing;", "public class Invoice {}"),
+    "Web/Page.cs": cs("using Inv = Billing.Invoice;", "namespace Web;", "class Page { Inv i; }"),
+  });
+  has(edges, "Shop/Api/Handler.cs -> Shop/Api/Order.cs");
+  has(edges, "Web/Page.cs -> Billing/Invoice.cs");
+});
